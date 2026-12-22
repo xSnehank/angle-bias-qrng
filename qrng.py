@@ -78,41 +78,55 @@ class OutOfBits(QRNGError):
 
 
 # =============================================================================
-# 2. The chip  (REAL IBM HARDWARE - this section differs on the simulator branch)
+# 2. The chip  (SIMULATED IBM NOISE - this section differs on the main branch)
 # =============================================================================
 # Both branches define the same two names, BACKEND_KIND and Chip, so the rest of
 # this file and every application runs unchanged on either branch.
 
-from qiskit_ibm_runtime import IBMBackend, QiskitRuntimeService, SamplerV2
+from qiskit_aer import AerSimulator
+from qiskit_aer.noise import NoiseModel, ReadoutError
+from qiskit_ibm_runtime import fake_provider
 
-BACKEND_KIND = "ibm"
-
-# True asks IBM to delete the job's data once we have read it. IBM does not say
-# whether the free plan allows this, so it is off by default.
-PRIVATE_JOBS = False
+BACKEND_KIND = "simulator"
+DEFAULT_CHIP = "ibm_marrakesh"
+QUBITS_PER_GROUP = 6          # how many qubits are simulated together
 
 
 class Chip:
-    """A real IBM quantum computer.
+    """A simulated IBM chip with the errors that IBM measured on the real one.
 
-    backend: a name such as "ibm_marrakesh", or None for the least busy chip.
-    Needs a saved IBM account (see README). Every run uses quantum minutes.
+    backend: the name of a real chip, such as "ibm_marrakesh", "ibm_fez",
+             "ibm_kingston" or "ibm_torino". None means DEFAULT_CHIP.
+    seed:    makes the results repeatable, for tests.
+
+    The bits come from a computer formula, so they are never truly random.
     """
 
-    def __init__(self, backend=None):
-        if backend is None or isinstance(backend, str):
-            service = QiskitRuntimeService()
-            # use_fractional_gates=None: use the chip's RX(angle) gate if it has one.
-            # There a stronger rotation really is one stronger pulse, not two pulses.
-            if backend is None:
-                backend = service.least_busy(use_fractional_gates=None)
-            else:
-                backend = service.backend(backend, use_fractional_gates=None)
-        self.backend = backend
-        self.name = backend.name
-        # Qiskit's offline fake chips are accepted for testing but never count as quantum.
-        self.is_quantum = (isinstance(backend, IBMBackend)
-                           and not backend.configuration().simulator)
+    is_quantum = False
+
+    def __init__(self, backend=None, seed=None):
+        self.name = backend or DEFAULT_CHIP
+        snapshot = "Fake" + self.name.removeprefix("ibm_").capitalize()
+        if not hasattr(fake_provider, snapshot):
+            raise QRNGError(f"Qiskit has no noise data for a chip called {self.name}")
+        self.backend = getattr(fake_provider, snapshot)()
+        self.noise = self._noise_model()
+        self._seeds = np.random.default_rng(seed)
+
+    def _noise_model(self):
+        """Pulse errors and decay from Qiskit, plus separate misread rates for 0 and 1.
+
+        Qiskit's own readout model uses one average rate for both, and with equal
+        rates a qubit has no lean at all. So the two measured rates are added here.
+        """
+        noise = NoiseModel.from_backend(self.backend, readout_error=False)
+        properties = self.backend.properties()
+        for qubit in self.usable_qubits():
+            p0_given_1 = properties.qubit_property(qubit, "prob_meas0_prep1")[0]
+            p1_given_0 = properties.qubit_property(qubit, "prob_meas1_prep0")[0]
+            noise.add_readout_error(ReadoutError([[1 - p1_given_0, p1_given_0],
+                                                  [p0_given_1, 1 - p0_given_1]]), [qubit])
+        return noise
 
     def usable_qubits(self):
         """Physical qubits that are not switched off or broken."""
@@ -120,20 +134,30 @@ class Chip:
 
     def run(self, circuits, qubits, shots):
         """Run circuits on the given physical qubits; returns one bit array each."""
-        compiled = transpile(circuits, backend=self.backend, initial_layout=list(qubits),
-                             optimization_level=1)
-        sampler = SamplerV2(mode=self.backend)
-        if self.is_quantum:
-            # Twirling flips random qubits with ordinary computer randomness and undoes
-            # it afterwards. That would hide the lean we want to measure, so keep it off.
-            sampler.options.twirling.enable_gates = False
-            sampler.options.twirling.enable_measure = False
-            sampler.options.environment.private = PRIVATE_JOBS
-        job = sampler.run(compiled, shots=shots)
-        if self.is_quantum:
-            print(f"Sent job {job.job_id()} to {self.name}; waiting in IBM's queue...")
-        return [result.data.c.to_bool_array(order="little").astype(np.uint8)
-                for result in job.result()]
+        return [self._run_one(circuit, list(qubits), shots) for circuit in circuits]
+
+    def _run_one(self, circuit, qubits, shots):
+        # Our qubits never interact, so simulating them in small groups gives exactly
+        # the same statistics as all 150 at once, which would not fit in memory.
+        angles = [0.0] * len(qubits)
+        for item in circuit.data:
+            if item.operation.name == "rx":
+                angles[circuit.find_bit(item.qubits[0]).index] = item.operation.params[0]
+        groups = []
+        for start in range(0, len(qubits), QUBITS_PER_GROUP):
+            part = slice(start, start + QUBITS_PER_GROUP)
+            groups.append(transpile(rotation_circuit(angles[part]), backend=self.backend,
+                                    initial_layout=qubits[part], optimization_level=1))
+        simulator = AerSimulator(noise_model=self.noise, method="density_matrix",
+                                 seed_simulator=int(self._seeds.integers(2 ** 31)))
+        result = simulator.run(groups, shots=shots, memory=True).result()
+        if not result.success:
+            raise QRNGError(f"simulation failed: {result.status}")
+        columns = []
+        for i, group in enumerate(groups):
+            values = np.array([int(text, 16) for text in result.data(i)["memory"]])
+            columns.append(values[:, None] >> np.arange(group.num_clbits) & 1)
+        return np.hstack(columns).astype(np.uint8)
 
 
 # =============================================================================
