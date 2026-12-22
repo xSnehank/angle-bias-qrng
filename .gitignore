@@ -1,0 +1,15 @@
+__pycache__/
+.pytest_cache/
+.venv/
+venv/
+
+# Never publish secrets: pools hold future keys, and the account file holds your IBM token
+*.npz
+*.npz.lock
+*.npz.tmp
+.env
+qiskit-ibm.json
+apikey.json
+
+# Goes out of date within a day
+calibration*.json

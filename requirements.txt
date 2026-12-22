@@ -1,0 +1,7 @@
+# Same file on both branches, so switching branches never needs a reinstall.
+qiskit~=2.6
+qiskit-ibm-runtime~=0.53
+qiskit-aer~=0.18
+numpy>=2.0
+scipy>=1.14
+pytest>=8
