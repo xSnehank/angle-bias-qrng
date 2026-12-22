@@ -174,6 +174,10 @@ def test_old_or_foreign_calibration_is_refused():
     with pytest.raises(QRNGError, match="calibrate"):
         q.measure()
     q.calibrate()
+    q.calibration.backend_kind = "something else"
+    with pytest.raises(QRNGError, match="other branch"):
+        q.measure()
+    q.calibration.backend_kind = BACKEND_KIND
     q.calibration.chip_name = "another"
     with pytest.raises(QRNGError, match="belongs to"):
         q.measure()

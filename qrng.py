@@ -184,6 +184,7 @@ class Calibration:
     """Measured lean and corrected angle of every healthy qubit of one chip."""
 
     chip_name: str
+    backend_kind: str       # which branch it was measured on
     created: str
     shots: int
     qubits: list            # physical qubit numbers that passed
@@ -765,7 +766,7 @@ class QRNG:
         if not good.any():
             raise QualityError(f"no healthy qubits on {self.chip.name}")
         self.calibration = Calibration(
-            chip_name=self.chip.name, created=_now(), shots=shots,
+            chip_name=self.chip.name, backend_kind=BACKEND_KIND, created=_now(), shots=shots,
             qubits=[q for q, ok in zip(qubits, good) if ok],
             p0_given_1=p0_given_1[good].tolist(), p1_given_0=p1_given_0[good].tolist(),
             angles=compensation_angle(p0_given_1[good], p1_given_0[good]).tolist(),
@@ -791,6 +792,8 @@ class QRNG:
     def _fresh_calibration(self):
         if self.calibration is None:
             raise QRNGError("call calibrate() first")
+        if self.calibration.backend_kind != BACKEND_KIND:
+            raise QRNGError("the calibration was made on the other branch: call calibrate()")
         if self.calibration.chip_name != self.chip.name:
             raise QRNGError(f"the calibration belongs to {self.calibration.chip_name}, "
                             f"not {self.chip.name}: call calibrate()")
